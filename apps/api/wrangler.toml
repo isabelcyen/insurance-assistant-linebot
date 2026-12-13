@@ -3,6 +3,13 @@ main = "src/index.ts"
 compatibility_date = "2026-12-01"
 compatibility_flags = ["nodejs_compat"]
 
+# 前端（LIFF／PWA／後台）與 API 同網域：先 `pnpm --filter @ia/web build`
+# /api、/line 由 Worker 處理；其他路徑回傳靜態檔，找不到時回 index.html（SPA）
+[assets]
+directory = "../web/dist"
+not_found_handling = "single-page-application"
+run_worker_first = ["/api/*", "/line/*"]
+
 # D1：建立時請加 --location apac（亞太）。建立後把 database_id 貼到下方。
 #   npx wrangler d1 create ia-db --location apac
 [[d1_databases]]

@@ -8,6 +8,16 @@ describe('API：客戶、保單、續保', () => {
     expect(res.status).toBe(401);
   });
 
+  it('/meta 提供前端的案件類型、狀態流程與顏色', async () => {
+    const e = testEnv();
+    const a = await seedAgent(e);
+    const m = await api(e, a.token).get('/meta');
+    expect(m.status).toBe(200);
+    expect(m.json.case_types.accident).toBe('車禍處理');
+    expect(m.json.categories.accident.icon).toContain('🚗');
+    expect(m.json.status_flow.new_business.find((s: any) => s.code === 'issued').closed).toBe(true);
+  });
+
   it('新增客戶：敏感欄位加密存放，可用手機末 4 碼搜尋', async () => {
     const e = testEnv();
     const a = await seedAgent(e);

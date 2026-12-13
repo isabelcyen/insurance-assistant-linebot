@@ -16,7 +16,8 @@
 | LINE Webhook：驗簽、去重、案件更新模式（文字／照片／語音）、客戶搜尋 | ✅ |
 | 語音轉文字（OpenAI 相容 API，可替換） | ✅ |
 | 登入（LIFF ID Token）＋ 後台二階段驗證（TOTP） | ✅ |
-| LIFF 畫面與後台網頁（`apps/web`） | ⏳ 下一步 |
+| LIFF 畫面與後台網頁（`apps/web`）：今日待辦、案件（含續保同車牌合併）、新增、案件詳情（時間軸／資料／文件／提醒）、客戶、保單、CSV 匯入、設定 | ✅ |
+| 離線 PWA：訪談紀錄加密暫存於手機（IndexedDB＋不可匯出 AES-GCM 金鑰），恢復網路自動上傳、以 client_uuid 去重 | ✅ |
 
 ## 預設提醒範本
 
@@ -43,7 +44,14 @@ cd apps/api
 pnpm test          # Vitest（在 Workers 執行環境中跑，含 D1）
 pnpm typecheck
 pnpm dev           # 本機啟動（需先 pnpm db:migrate:local）
+
+cd ../web
+pnpm test          # 離線暫存（outbox）測試
+pnpm typecheck
+VITE_LIFF_ID=<LIFF ID> pnpm dev   # http://localhost:5173，/api 代理到 8787
 ```
+
+前端與 API 部署在同一個 Worker（同網域，免 CORS）：`/api/*`、`/line/*` 由 Worker 處理，其他路徑由 Workers Static Assets 提供 `apps/web/dist`，找不到時回 `index.html`。
 
 ## 部署步驟
 
@@ -62,8 +70,10 @@ pnpm dev           # 本機啟動（需先 pnpm db:migrate:local）
    npx wrangler secret put FIELD_KEYS                 # 其餘：BLIND_INDEX_KEY, JWT_SECRET, BOOTSTRAP_CODE,
                                                       # LINE_ASSISTANT_CHANNEL_SECRET, LINE_ASSISTANT_ACCESS_TOKEN,
                                                       # LINE_LOGIN_CHANNEL_ID, STT_API_URL, STT_API_KEY, STT_MODEL
+   VITE_LIFF_ID=<LIFF ID> pnpm --filter @ia/web build   # 先建置前端
    pnpm deploy
    ```
+   LIFF endpoint URL 設為 `https://<worker 網址>/today`，Scope 勾選 `openid`、`profile`。
 3. **綁定業務員**：用自己的 LINE 加「保險小助理」好友，傳 `綁定 <BOOTSTRAP_CODE>`。綁定後此代碼即失效（只能綁定一位擁有者）。
 4. **圖文選單**：以 `scripts/richmenu-assistant.json` 建立（需 2500×1686 的選單圖片）。
 

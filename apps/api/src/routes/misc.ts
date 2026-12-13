@@ -3,6 +3,7 @@ import { Hono } from 'hono';
 import { z } from 'zod';
 import { svc, type AppEnv } from '../context';
 import { computeDigest } from '../domain/digest';
+import { CASE_TYPE_LABEL, CATEGORY_META, CATEGORY_ORDER, STATUS_FLOW } from '../domain/cases';
 import { regenerateOccurrences } from '../domain/reminderService';
 import { readSettings } from '../domain/settings';
 import { normalizeLeadMinutes, normalizeOffsets, planExactOccurrences, planOccurrences } from '../domain/reminders';
@@ -16,6 +17,9 @@ const iso = z.string().refine((s) => !Number.isNaN(Date.parse(s)) && /T/.test(s)
 const dateStr = z.string().refine(isDateStr, '日期格式需為 YYYY-MM-DD');
 
 export const misc = new Hono<AppEnv>();
+
+/** 前端共用的定義：案件類型、狀態流程、分類顏色 */
+misc.get('/meta', (c) => c.json({ case_types: CASE_TYPE_LABEL, status_flow: STATUS_FLOW, categories: CATEGORY_META, category_order: CATEGORY_ORDER }));
 
 // ── 今日總表 ──
 misc.get('/digest/:date', async (c) => {
