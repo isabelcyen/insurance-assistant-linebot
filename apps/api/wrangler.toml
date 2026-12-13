@@ -1,0 +1,42 @@
+name = "insurance-assistant-api"
+main = "src/index.ts"
+compatibility_date = "2026-12-01"
+compatibility_flags = ["nodejs_compat"]
+
+# D1：建立時請加 --location apac（亞太）。建立後把 database_id 貼到下方。
+#   npx wrangler d1 create ia-db --location apac
+[[d1_databases]]
+binding = "DB"
+database_name = "ia-db"
+database_id = "REPLACE_WITH_D1_DATABASE_ID"
+migrations_dir = "migrations"
+
+# R2：照片、PDF、錄音（私有）
+#   npx wrangler r2 bucket create ia-files --location apac
+[[r2_buckets]]
+binding = "FILES"
+bucket_name = "ia-files"
+
+# Queues：語音轉文字等非同步工作
+#   npx wrangler queues create ia-jobs
+[[queues.producers]]
+binding = "JOBS"
+queue = "ia-jobs"
+
+[[queues.consumers]]
+queue = "ia-jobs"
+max_batch_size = 5
+max_retries = 5
+
+# Cron Triggers（UTC）：台灣 07:30 計算、08:00 推送、每 5 分鐘送小時級提醒
+[triggers]
+crons = ["30 23 * * *", "0 0 * * *", "*/5 * * * *"]
+
+[vars]
+LIFF_URL = "https://liff.line.me/REPLACE_WITH_LIFF_ID"
+ALLOWED_ORIGINS = ""
+
+# 以下請用 `npx wrangler secret put <名稱>` 設定，勿寫入此檔：
+#   LINE_ASSISTANT_CHANNEL_SECRET, LINE_ASSISTANT_ACCESS_TOKEN, LINE_LOGIN_CHANNEL_ID
+#   FIELD_KEYS, BLIND_INDEX_KEY, JWT_SECRET, BOOTSTRAP_CODE
+#   STT_API_URL, STT_API_KEY, STT_MODEL（選填）
