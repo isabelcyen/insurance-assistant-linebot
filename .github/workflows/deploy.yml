@@ -1,0 +1,127 @@
+# 部署到 Cloudflare Workers（前端＋API 同一個 Worker）
+# 觸發：GitHub 網頁 Actions →「部署到 Cloudflare」→ Run workflow，或 main 分支有程式更新時自動執行。
+#
+# 需要的 GitHub Secrets（Settings → Secrets and variables → Actions → Secrets）：
+#   CLOUDFLARE_API_TOKEN, CLOUDFLARE_ACCOUNT_ID
+#   LINE_ASSISTANT_CHANNEL_SECRET, LINE_ASSISTANT_ACCESS_TOKEN, LINE_LOGIN_CHANNEL_ID
+#   FIELD_KEYS, BLIND_INDEX_KEY, JWT_SECRET, BOOTSTRAP_CODE
+#   STT_API_URL, STT_API_KEY, STT_MODEL（選填，語音轉文字）
+# 需要的 GitHub Variables（同頁 Variables 分頁）：
+#   LIFF_ID
+#
+# D1／R2／Queues 不存在時會自動建立（亞太區）；已存在則沿用，不會覆蓋資料。
+name: 部署到 Cloudflare
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths: ['apps/**', 'pnpm-lock.yaml', '.github/workflows/deploy.yml']
+
+concurrency:
+  group: deploy-production
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    env:
+      CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+      CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+      D1_NAME: ia-db
+      R2_BUCKET: ia-files
+      QUEUE_NAME: ia-jobs
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: 檢查必要設定
+        env:
+          LIFF_ID: ${{ vars.LIFF_ID }}
+          HAS_LINE_SECRET: ${{ secrets.LINE_ASSISTANT_CHANNEL_SECRET != '' }}
+          HAS_LINE_TOKEN: ${{ secrets.LINE_ASSISTANT_ACCESS_TOKEN != '' }}
+          HAS_LOGIN_ID: ${{ secrets.LINE_LOGIN_CHANNEL_ID != '' }}
+          HAS_FIELD_KEYS: ${{ secrets.FIELD_KEYS != '' }}
+          HAS_BLIND: ${{ secrets.BLIND_INDEX_KEY != '' }}
+          HAS_JWT: ${{ secrets.JWT_SECRET != '' }}
+        run: |
+          missing=()
+          [ -n "$CLOUDFLARE_API_TOKEN" ]  || missing+=(CLOUDFLARE_API_TOKEN)
+          [ -n "$CLOUDFLARE_ACCOUNT_ID" ] || missing+=(CLOUDFLARE_ACCOUNT_ID)
+          [ "$HAS_LINE_SECRET" = true ]   || missing+=(LINE_ASSISTANT_CHANNEL_SECRET)
+          [ "$HAS_LINE_TOKEN" = true ]    || missing+=(LINE_ASSISTANT_ACCESS_TOKEN)
+          [ "$HAS_LOGIN_ID" = true ]      || missing+=(LINE_LOGIN_CHANNEL_ID)
+          [ "$HAS_FIELD_KEYS" = true ]    || missing+=(FIELD_KEYS)
+          [ "$HAS_BLIND" = true ]         || missing+=(BLIND_INDEX_KEY)
+          [ "$HAS_JWT" = true ]           || missing+=(JWT_SECRET)
+          [ -n "$LIFF_ID" ]               || missing+=("LIFF_ID（Variables）")
+          if [ ${#missing[@]} -gt 0 ]; then
+            echo "::error::尚未設定：${missing[*]}"
+            exit 1
+          fi
+
+      - uses: pnpm/action-setup@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+
+      - name: 測試與型別檢查
+        run: pnpm typecheck && pnpm test
+
+      - name: 建立／取得 D1、R2、Queues
+        working-directory: apps/api
+        run: |
+          id=$(npx wrangler d1 list --json | jq -r --arg n "$D1_NAME" '.[] | select(.name==$n) | .uuid')
+          if [ -z "$id" ]; then
+            echo "建立 D1 資料庫 $D1_NAME（亞太）"
+            npx wrangler d1 create "$D1_NAME" --location apac
+            id=$(npx wrangler d1 list --json | jq -r --arg n "$D1_NAME" '.[] | select(.name==$n) | .uuid')
+          fi
+          [ -n "$id" ] || { echo "::error::取不到 D1 database_id"; exit 1; }
+          sed -i "s/REPLACE_WITH_D1_DATABASE_ID/$id/" wrangler.toml
+
+          if ! npx wrangler r2 bucket info "$R2_BUCKET" >/dev/null 2>&1; then
+            echo "建立 R2 bucket $R2_BUCKET（亞太）"
+            npx wrangler r2 bucket create "$R2_BUCKET" --location apac
+          fi
+
+          if ! npx wrangler queues info "$QUEUE_NAME" >/dev/null 2>&1; then
+            echo "建立 Queue $QUEUE_NAME"
+            npx wrangler queues create "$QUEUE_NAME"
+          fi
+
+      - name: 套用資料庫 migrations
+        working-directory: apps/api
+        run: npx wrangler d1 migrations apply "$D1_NAME" --remote
+
+      - name: 建置前端
+        env:
+          VITE_LIFF_ID: ${{ vars.LIFF_ID }}
+        run: pnpm --filter @ia/web build
+
+      - name: 部署 Worker（含 Secrets）
+        working-directory: apps/api
+        env:
+          LIFF_ID: ${{ vars.LIFF_ID }}
+          S_LINE_ASSISTANT_CHANNEL_SECRET: ${{ secrets.LINE_ASSISTANT_CHANNEL_SECRET }}
+          S_LINE_ASSISTANT_ACCESS_TOKEN: ${{ secrets.LINE_ASSISTANT_ACCESS_TOKEN }}
+          S_LINE_LOGIN_CHANNEL_ID: ${{ secrets.LINE_LOGIN_CHANNEL_ID }}
+          S_FIELD_KEYS: ${{ secrets.FIELD_KEYS }}
+          S_BLIND_INDEX_KEY: ${{ secrets.BLIND_INDEX_KEY }}
+          S_JWT_SECRET: ${{ secrets.JWT_SECRET }}
+          S_BOOTSTRAP_CODE: ${{ secrets.BOOTSTRAP_CODE }}
+          S_STT_API_URL: ${{ secrets.STT_API_URL }}
+          S_STT_API_KEY: ${{ secrets.STT_API_KEY }}
+          S_STT_MODEL: ${{ secrets.STT_MODEL }}
+        run: |
+          umask 077
+          f=$(mktemp --suffix=.json)
+          trap 'rm -f "$f"' EXIT
+          # 只上傳有值的項目；空的選填項目略過（不會刪除 Worker 上既有的設定）
+          jq -n 'env | with_entries(select(.key | startswith("S_")) | select(.value != "") | .key |= ltrimstr("S_"))' > "$f"
+          echo "Secrets：$(jq -r 'keys | join(", ")' "$f")"
+          npx wrangler deploy --var "LIFF_URL:https://liff.line.me/$LIFF_ID" --secrets-file "$f"
