@@ -55,6 +55,10 @@ VITE_LIFF_ID=<LIFF ID> pnpm dev   # http://localhost:5173，/api 代理到 8787
 
 ## 部署步驟
 
+> **建議：用 GitHub Actions 部署（不需在電腦安裝工具）。** 在 repo 的 Settings → Secrets and variables → Actions 填好 `.github/workflows/deploy.yml` 開頭列出的 Secrets 與 `LIFF_ID` 變數，到 Actions 分頁執行「部署到 Cloudflare」。D1／R2／Queues 不存在時會自動建立（亞太區），並套用 migrations、建置前端、部署 Worker 與 Secrets。之後 main 有程式更新會自動重新部署。
+>
+> 以下為手動（命令列）部署方式。
+
 1. **LINE Developers**
    - 建立 Provider，底下建立 Messaging API channel「保險小助理」（之後再建「保險小管家」）。
    - Webhook URL：`https://<worker 網址>/line/webhook/assistant`，開啟「Use webhook」與「Webhook redelivery」，關閉自動回應訊息。
