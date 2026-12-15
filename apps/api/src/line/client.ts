@@ -5,10 +5,20 @@ const API = 'https://api.line.me/v2/bot';
 const DATA_API = 'https://api-data.line.me/v2/bot';
 
 export class LineClient {
+  private token: string;
   constructor(
-    private token: string,
+    token: string,
     private fetcher: typeof fetch = fetch,
-  ) {}
+  ) {
+    // 從網頁複製貼上時常帶到前後空白或換行，會讓 Authorization 標頭失效
+    this.token = (token ?? '').trim();
+  }
+
+  /** 檢查 access token 是否有效（GET /v2/bot/info），回傳 HTTP 狀態碼 */
+  async checkToken(): Promise<number> {
+    const res = await this.fetcher(`${API}/info`, { headers: { authorization: `Bearer ${this.token}` } });
+    return res.status;
+  }
 
   private async call(url: string, body: unknown, retryKey?: string): Promise<void> {
     const headers: Record<string, string> = {

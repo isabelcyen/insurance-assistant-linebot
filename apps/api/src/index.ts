@@ -24,10 +24,31 @@ app.notFound((c) => c.json({ error: { code: 'NOT_FOUND', message: '找不到此�
 
 app.get('/health', (c) => c.json({ ok: true }));
 
+/** 部署檢查：確認各項設定是否齊全、LINE access token 是否有效（不回傳任何密鑰內容） */
+app.get('/health/line', async (c) => {
+  const e = c.env;
+  let tokenStatus = 0;
+  try {
+    tokenStatus = await new LineClient(e.LINE_ASSISTANT_ACCESS_TOKEN).checkToken();
+  } catch {
+    tokenStatus = -1;
+  }
+  const set = (v?: string) => !!v && v.trim().length > 0;
+  const checks = {
+    access_token: tokenStatus === 200 ? 'ok' : tokenStatus === 401 ? 'invalid（LINE_ASSISTANT_ACCESS_TOKEN 錯誤或已失效）' : `error ${tokenStatus}`,
+    channel_secret: set(e.LINE_ASSISTANT_CHANNEL_SECRET) ? 'set' : 'missing',
+    login_channel_id: /^\d+$/.test((e.LINE_LOGIN_CHANNEL_ID ?? '').trim()) ? 'ok' : 'invalid',
+    bootstrap_code: set(e.BOOTSTRAP_CODE) ? 'set' : 'missing',
+    field_keys: set(e.FIELD_KEYS) ? 'set' : 'missing',
+    owner_bound: !!(await e.DB.prepare(`SELECT 1 FROM agent WHERE role = 'owner' LIMIT 1`).first()),
+  };
+  return c.json({ ok: tokenStatus === 200, checks });
+});
+
 /** 「保險小助理」Webhook：驗簽 → 立即回 200 → 背景處理 */
 app.post('/line/webhook/assistant', async (c) => {
   const raw = await c.req.text();
-  const ok = await verifyLineSignature(c.env.LINE_ASSISTANT_CHANNEL_SECRET, raw, c.req.header('x-line-signature') ?? null);
+  const ok = await verifyLineSignature((c.env.LINE_ASSISTANT_CHANNEL_SECRET ?? '').trim(), raw, c.req.header('x-line-signature') ?? null);
   if (!ok) return c.json({ error: { code: 'BAD_SIGNATURE', message: 'invalid signature' } }, 401);
   const payload = JSON.parse(raw) as { events?: LineEvent[] };
   const events = payload.events ?? [];

@@ -96,7 +96,8 @@ async function handleEvent(ev: LineEvent, deps: HandlerDeps) {
         return reply([text('邀請碼無效或已過期，請請業務員重新傳「邀請協助者」取得新的邀請碼。')]);
       }
       const m = /^綁定\s+(\S+)$/.exec(ev.message.text?.trim() ?? '');
-      if (m && env.BOOTSTRAP_CODE && m[1] === env.BOOTSTRAP_CODE) {
+      const code = (env.BOOTSTRAP_CODE ?? '').trim().toUpperCase();
+      if (m && code && m[1].toUpperCase() === code) {
         const owner = await first(db, `SELECT id FROM agent WHERE role = 'owner' LIMIT 1`);
         if (owner) return reply([text('已有業務員綁定此系統，無法再次使用綁定碼。')]);
         const ts = envNow(env).toISOString();
