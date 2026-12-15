@@ -8,7 +8,7 @@ compatibility_flags = ["nodejs_compat"]
 [assets]
 directory = "../web/dist"
 not_found_handling = "single-page-application"
-run_worker_first = ["/api/*", "/line/*"]
+run_worker_first = ["/api/*", "/line/*", "/health", "/health/*"]
 
 # D1：建立時請加 --location apac（亞太）。建立後把 database_id 貼到下方。
 #   npx wrangler d1 create ia-db --location apac
