@@ -171,4 +171,22 @@ describe('部署檢查', () => {
     expect(await c.checkToken()).toBe(200);
     expect(auth).toBe('Bearer tok');
   });
+
+  it('預設 fetcher 以全域函式呼叫 fetch（避免 Workers 的 Illegal invocation）', async () => {
+    const orig = globalThis.fetch;
+    let seenThis: unknown = 'unset';
+    // 模擬 Workers 原生 fetch：被當成其他物件的方法呼叫就丟錯
+    globalThis.fetch = function (this: unknown) {
+      seenThis = this;
+      if (this !== undefined && this !== globalThis) throw new TypeError('Illegal invocation');
+      return Promise.resolve(new Response('{}', { status: 200 }));
+    } as any;
+    try {
+      const { LineClient } = await import('../src/line/client');
+      expect(await new LineClient('tok').checkToken()).toBe(200);
+      expect(seenThis === undefined || seenThis === globalThis).toBe(true);
+    } finally {
+      globalThis.fetch = orig;
+    }
+  });
 });
