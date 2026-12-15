@@ -28,14 +28,16 @@ app.get('/health', (c) => c.json({ ok: true }));
 app.get('/health/line', async (c) => {
   const e = c.env;
   let tokenStatus = 0;
+  let tokenError = '';
   try {
     tokenStatus = await new LineClient(e.LINE_ASSISTANT_ACCESS_TOKEN).checkToken();
-  } catch {
+  } catch (err) {
     tokenStatus = -1;
+    tokenError = err instanceof Error ? `${err.name}: ${err.message}`.slice(0, 200) : 'unknown';
   }
   const set = (v?: string) => !!v && v.trim().length > 0;
   const checks = {
-    access_token: tokenStatus === 200 ? 'ok' : tokenStatus === 401 ? 'invalid（LINE_ASSISTANT_ACCESS_TOKEN 錯誤或已失效）' : `error ${tokenStatus}`,
+    access_token: tokenStatus === 200 ? 'ok' : tokenStatus === 401 ? 'invalid（LINE_ASSISTANT_ACCESS_TOKEN 錯誤或已失效）' : `error ${tokenStatus}${tokenError ? ` ${tokenError}` : ''}`,
     channel_secret: set(e.LINE_ASSISTANT_CHANNEL_SECRET) ? 'set' : 'missing',
     login_channel_id: /^\d+$/.test((e.LINE_LOGIN_CHANNEL_ID ?? '').trim()) ? 'ok' : 'invalid',
     bootstrap_code: set(e.BOOTSTRAP_CODE) ? 'set' : 'missing',

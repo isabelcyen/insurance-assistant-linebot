@@ -6,12 +6,12 @@ const DATA_API = 'https://api-data.line.me/v2/bot';
 
 export class LineClient {
   private token: string;
-  constructor(
-    token: string,
-    private fetcher: typeof fetch = fetch,
-  ) {
+  private fetcher: typeof fetch;
+  constructor(token: string, fetcher?: typeof fetch) {
     // 從網頁複製貼上時常帶到前後空白或換行，會讓 Authorization 標頭失效
     this.token = (token ?? '').trim();
+    // 不能直接存 fetch 再用 this.fetcher() 呼叫：Workers 的 fetch 被當成物件方法呼叫時會丟 "Illegal invocation"
+    this.fetcher = fetcher ?? ((input, init) => fetch(input, init));
   }
 
   /** 檢查 access token 是否有效（GET /v2/bot/info），回傳 HTTP 狀態碼 */
