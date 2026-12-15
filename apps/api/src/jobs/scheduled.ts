@@ -6,6 +6,7 @@ import { fieldCrypto } from '../context';
 import { now as envNow, type Env } from '../env';
 import { computeDigest, formatAnchor } from '../domain/digest';
 import { readSettings } from '../domain/settings';
+import { helperRecipients } from '../domain/helpers';
 import { renderTemplate } from '../domain/reminders';
 import { all, first, run } from '../lib/db';
 import { uuidv7 } from '../lib/id';
@@ -52,6 +53,7 @@ export async function sendAllDigests(env: Env, date: string, line: LineClient) {
           .bind(digestId, a.id, date, JSON.stringify(payload), t.toISOString(), t.toISOString()),
         env.DB.prepare(`UPDATE reminder_occurrence SET status = 'sent', sent_at = ?, digest_id = ? WHERE agent_id = ? AND fire_date = ? AND kind = 'digest' AND status = 'scheduled'`).bind(t.toISOString(), digestId, a.id, date),
       ]);
+      await pushToHelpers(env, line, a.id, digestMessages(payload, env.LIFF_URL), `${a.id}:${date}`);
     } catch (e) {
       console.error('digest push failed', a.id, e);
       await env.DB
@@ -69,9 +71,9 @@ export async function sendAllDigests(env: Env, date: string, line: LineClient) {
 /** 送出已到時間的小時級提醒 */
 export async function sendDueExactReminders(env: Env, line: LineClient) {
   const t = envNow(env);
-  const due = await all<{ id: string; rule_id: string; offset_minutes: number; line_user_id: string; message: string | null; anchor_date: string; anchor_at: string | null; name: string; title: string; case_id: string; is_closed: number }>(
+  const due = await all<{ id: string; agent_id: string; rule_id: string; offset_minutes: number; line_user_id: string; message: string | null; anchor_date: string; anchor_at: string | null; name: string; title: string; case_id: string; is_closed: number }>(
     env.DB,
-    `SELECT o.id, o.rule_id, o.offset_minutes, a.line_user_id, r.message, r.anchor_date, r.anchor_at, cu.name, c.title, c.id AS case_id, c.is_closed
+    `SELECT o.id, o.agent_id, o.rule_id, o.offset_minutes, a.line_user_id, r.message, r.anchor_date, r.anchor_at, cu.name, c.title, c.id AS case_id, c.is_closed
        FROM reminder_occurrence o
        JOIN reminder_rule r ON r.id = o.rule_id
        JOIN agent a ON a.id = o.agent_id
@@ -95,10 +97,23 @@ export async function sendDueExactReminders(env: Env, line: LineClient) {
     const lead = o.offset_minutes >= 60 && o.offset_minutes % 60 === 0 ? `${o.offset_minutes / 60} 小時` : `${o.offset_minutes} 分鐘`;
     const body = renderTemplate(o.message, { 客戶姓名: o.name, 基準日: o.anchor_date, 基準時間: formatAnchor(o.anchor_date, o.anchor_at) }) || o.title;
     try {
-      await line.push(o.line_user_id, [text(`⏰ ${lead}後：${body}\n案件：${o.title}\n${env.LIFF_URL}/cases/${o.case_id}`)], await retryKey(o.id));
+      const msgs = [text(`⏰ ${lead}後：${body}\n案件：${o.title}\n${env.LIFF_URL}/cases/${o.case_id}`)];
+      await line.push(o.line_user_id, msgs, await retryKey(o.id));
       await run(env.DB, `UPDATE reminder_occurrence SET status = 'sent', sent_at = ? WHERE id = ?`, t.toISOString(), o.id);
+      await pushToHelpers(env, line, o.agent_id, msgs, o.id);
     } catch (e) {
       console.error('exact reminder failed', o.id, e);
+    }
+  }
+}
+
+/** 同步推給協助者；個別失敗只記錄，不影響業務員本人的推播狀態 */
+async function pushToHelpers(env: Env, line: LineClient, agentId: string, messages: Parameters<LineClient['push']>[1], seed: string) {
+  for (const to of await helperRecipients(env.DB, agentId)) {
+    try {
+      await line.push(to, messages, await retryKey(`${seed}:${to}`));
+    } catch (e) {
+      console.error('helper push failed', agentId, e);
     }
   }
 }

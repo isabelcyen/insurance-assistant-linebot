@@ -7,6 +7,7 @@ import { now as envNow, type Env } from '../env';
 import { CASE_TYPE_LABEL, statusLabel, type CaseType } from '../domain/cases';
 import { computeDigest, type DigestCard } from '../domain/digest';
 import { readSettings } from '../domain/settings';
+import { countHelpers, createInvite, MAX_HELPERS, redeemInvite, removeAllHelpers, resolveLineUser } from '../domain/helpers';
 import { all, first, insertStmt, parseJson, run } from '../lib/db';
 import { uuidv7 } from '../lib/id';
 import { addDays, taipeiToday } from '../lib/time';
@@ -58,6 +59,7 @@ const HELP = [
   '・傳客戶姓名、手機末 4 碼或車牌：查詢該客戶的案件',
   '・在案件卡片按「🎤 口述／文字更新」，再傳語音、文字或照片，最後按「完成」確認儲存',
   '・選單「➕ 新增案件」可開啟表單',
+  '・傳「邀請協助者」：產生邀請碼，讓家人或助理用自己的 LINE 一起使用（業務員本人才能邀請）',
 ].join('\n');
 
 export async function handleAssistantEvents(events: LineEvent[], deps: HandlerDeps): Promise<void> {
@@ -80,11 +82,19 @@ async function handleEvent(ev: LineEvent, deps: HandlerDeps) {
   }
   const userId = ev.source?.userId;
   if (!userId || ev.source?.type !== 'user') return;
-  const agent = await first<{ id: string; settings: string }>(db, `SELECT id, settings FROM agent WHERE line_user_id = ?`, userId);
+  const ident = await resolveLineUser(db, userId);
+  const agent = ident ? { id: ident.agentId, settings: ident.settings } : null;
   const reply = (msgs: LineMessage[]) => (ev.replyToken ? line.reply(ev.replyToken, msgs) : Promise.resolve());
 
   if (!agent) {
     if (ev.type === 'message' && ev.message?.type === 'text') {
+      const j = /^加入\s+(\S+)$/.exec(ev.message.text?.trim() ?? '');
+      if (j) {
+        const r = await redeemInvite(db, j[1], userId, envNow(env));
+        if (r === 'ok') return reply([text(`✅ 已加入成為協助者！你和業務員會看到同一份客戶與案件資料。\n\n${HELP}`)]);
+        if (r === 'full') return reply([text(`協助者已達上限（${MAX_HELPERS} 位），請業務員先移除再邀請。`)]);
+        return reply([text('邀請碼無效或已過期，請請業務員重新傳「邀請協助者」取得新的邀請碼。')]);
+      }
       const m = /^綁定\s+(\S+)$/.exec(ev.message.text?.trim() ?? '');
       if (m && env.BOOTSTRAP_CODE && m[1] === env.BOOTSTRAP_CODE) {
         const owner = await first(db, `SELECT id FROM agent WHERE role = 'owner' LIMIT 1`);
@@ -130,6 +140,20 @@ async function handleEvent(ev: LineEvent, deps: HandlerDeps) {
     if (['今天', '今日', '待辦'].includes(t)) return replyDigest(env, agent, taipeiToday(now), now, reply);
     if (t === '明天') return replyDigest(env, agent, addDays(taipeiToday(now), 1), now, reply);
     if (['說明', 'help', '？', '?'].includes(t.toLowerCase())) return reply([text(HELP)]);
+    if (t === '邀請協助者' || t === '移除協助者' || t === '協助者') {
+      if (ident!.isHelper) return reply([text('只有業務員本人可以管理協助者。')]);
+      const n = await countHelpers(db, agent.id);
+      if (t === '移除協助者') {
+        const removed = await removeAllHelpers(db, agent.id);
+        return reply([text(removed ? `已移除 ${removed} 位協助者，他們將無法再查看資料。` : '目前沒有協助者。')]);
+      }
+      if (t === '協助者') return reply([text(`目前有 ${n} 位協助者（上限 ${MAX_HELPERS} 位）。\n傳「邀請協助者」產生邀請碼，傳「移除協助者」全部移除。`)]);
+      if (n >= MAX_HELPERS) return reply([text(`協助者已達上限（${MAX_HELPERS} 位），請先傳「移除協助者」。`)]);
+      const inv = await createInvite(db, agent.id, now);
+      return reply([
+        text(`👥 協助者邀請碼（24 小時內有效、只能用一次）：\n\n${inv.code}\n\n請對方用自己的 LINE 加「保險小助理」好友，傳：\n加入 ${inv.code}\n\n協助者能查看與更新你所有的客戶與案件，也會收到每日總表與提醒。之後可傳「移除協助者」取消。`),
+      ]);
+    }
     return replyCustomerCases(env, agent.id, t, reply);
   }
 
