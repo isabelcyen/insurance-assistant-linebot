@@ -79,6 +79,7 @@ VITE_LIFF_ID=<LIFF ID> pnpm dev   # http://localhost:5173，/api 代理到 8787
    ```
    LIFF endpoint URL 設為 `https://<worker 網址>/today`，Scope 勾選 `openid`、`profile`。
 3. **綁定業務員**：用自己的 LINE 加「保險小助理」好友，傳 `綁定 <BOOTSTRAP_CODE>`。綁定後此代碼即失效（只能綁定一位擁有者）。
+   - **協助者**（家人、助理）：業務員在小助理傳「邀請協助者」取得 24 小時有效的一次性邀請碼，對方用自己的 LINE 加好友後傳 `加入 <邀請碼>`。協助者與業務員共用同一份資料、同收每日總表與即時提醒，後台二階段驗證各自設定；不能再邀請別人。上限 3 位，業務員傳「移除協助者」全部移除、傳「協助者」查看人數。
 4. **圖文選單**：以 `scripts/richmenu-assistant.json` 建立（需 2500×1686 的選單圖片）。
 
 ## 安全注意
