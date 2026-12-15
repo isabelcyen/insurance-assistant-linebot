@@ -38,7 +38,7 @@ export const auth = new Hono<AppEnv>();
 
 auth.post('/line', async (c) => {
   const input = await body(c, z.object({ id_token: z.string().min(10) }));
-  const sub = await verifyLineIdToken(input.id_token, c.env.LINE_LOGIN_CHANNEL_ID);
+  const sub = await verifyLineIdToken(input.id_token, (c.env.LINE_LOGIN_CHANNEL_ID ?? '').trim());
   if (!sub) throw new ApiError(401, 'INVALID_ID_TOKEN', 'LINE 登入驗證失敗');
   const ident = await resolveLineUser(c.env.DB, sub);
   if (!ident) throw new ApiError(403, 'NOT_AGENT', '此 LINE 帳號尚未綁定業務員');

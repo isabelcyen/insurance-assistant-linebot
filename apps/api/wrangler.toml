@@ -39,6 +39,11 @@ max_retries = 5
 [triggers]
 crons = ["30 23 * * *", "0 0 * * *", "*/5 * * * *"]
 
+# Workers Logs：在 Cloudflare 後台 Workers → insurance-assistant-api → Logs 可查錯誤記錄
+[observability]
+enabled = true
+head_sampling_rate = 1
+
 [vars]
 LIFF_URL = "https://liff.line.me/REPLACE_WITH_LIFF_ID"
 ALLOWED_ORIGINS = ""

@@ -160,3 +160,15 @@ describe('Flex 訊息', () => {
     expect(JSON.stringify(carousel[11])).toContain('還有 4 件');
   });
 });
+
+describe('部署檢查', () => {
+  it('LineClient 會去掉 token 前後空白', async () => {
+    let auth = '';
+    const c = new (await import('../src/line/client')).LineClient(' tok \n', (async (_u: any, init: any) => {
+      auth = init.headers.authorization;
+      return new Response('{}', { status: 200 });
+    }) as any);
+    expect(await c.checkToken()).toBe(200);
+    expect(auth).toBe('Bearer tok');
+  });
+});
