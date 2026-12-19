@@ -18,6 +18,9 @@ export type ImportSource = 'fubon_pc' | 'insure80' | 'fubon_life';
 export type DocKind =
   | 'fubon_pc_overview' // 富邦產險 產險保單總覽查詢
   | 'fubon_pc_detail' // 富邦產險 產險保單查詢（明細）
+  | 'insure80_people' // insure80 保單人員
+  | 'insure80_policies' // insure80 主附約內容
+  | 'insure80_index' // insure80 查詢目錄（不需要）
   | 'unknown';
 
 export interface ImportPerson {
@@ -44,6 +47,13 @@ export interface ImportCoverage {
   deductible?: string | null;
   premium?: number | null;
   is_rider?: boolean;
+  /** 壽險：這一列的被保險人（可能是親屬） */
+  insured_ref?: string | null;
+  effective_date?: string | null;
+  /** 繳費年期原文，例如「20年」「至75歲」 */
+  payment_term?: string | null;
+  /** 保障／理財 */
+  premium_type?: string | null;
 }
 
 export type LineOfBusiness = 'life' | 'health' | 'accident' | 'property' | 'auto' | 'travel' | 'other';
@@ -62,6 +72,11 @@ export interface ImportPolicy {
   effective_date?: string | null;
   expiry_date?: string | null;
   premium?: number | null;
+  /** 繳費期滿日（壽險；依繳費年期推算） */
+  premium_end_date?: string | null;
+  payment_frequency?: 'annual' | 'semiannual' | 'quarterly' | 'monthly' | 'single' | null;
+  payer_name?: string | null;
+  beneficiaries?: { name: string; relation?: string | null; share?: string | null }[] | null;
   payment_method?: string | null;
   /** 原文狀態，例如「生效」 */
   status_text?: string | null;
@@ -79,6 +94,8 @@ export interface ImportPayload {
   files: { name: string; kind: DocKind; count: number }[];
   people: ImportPerson[];
   policies: ImportPolicy[];
+  /** 人員關係（insure80 的客戶與親屬；relation 由使用者在預覽時選） */
+  relations?: { from_ref: string; to_ref: string; relation: string | null }[];
   /** 整批的提醒（例如有明細找不到總覽） */
   warnings: string[];
 }

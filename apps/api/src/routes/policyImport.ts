@@ -42,6 +42,10 @@ const coverageSchema = z.object({
   deductible: opt(z.string().max(30)),
   premium: opt(z.number().int()),
   is_rider: z.boolean().optional(),
+  insured_ref: opt(z.string().max(20)),
+  effective_date: opt(dateStr),
+  payment_term: opt(z.string().max(20)),
+  premium_type: opt(z.string().max(10)),
 });
 
 const policySchema = z.object({
@@ -57,6 +61,10 @@ const policySchema = z.object({
   effective_date: opt(dateStr),
   expiry_date: opt(dateStr),
   premium: opt(z.number().int().nonnegative()),
+  premium_end_date: opt(dateStr),
+  payment_frequency: opt(z.enum(['annual', 'semiannual', 'quarterly', 'monthly', 'single'])),
+  payer_name: opt(z.string().trim().max(80)),
+  beneficiaries: opt(z.array(z.object({ name: z.string().max(80), relation: opt(z.string().max(20)), share: opt(z.string().max(20)) })).max(20)),
   payment_method: opt(z.string().max(30)),
   status_text: opt(z.string().max(20)),
   plate: opt(z.string().max(12)),
@@ -71,6 +79,8 @@ const payloadSchema = z.object({
   files: z.array(z.object({ name: z.string().max(200), kind: z.string().max(40), count: z.number().int() })).max(2000),
   people: z.array(personSchema).max(3000),
   policies: z.array(policySchema).max(3000),
+  /** 人員關係：to 是 from 的「relation」（例如：父親） */
+  relations: z.array(z.object({ from_ref: z.string().max(20), to_ref: z.string().max(20), relation: opt(z.string().trim().max(20)) })).max(3000).default([]),
   warnings: z.array(z.string().max(300)).max(500),
 });
 type Payload = z.infer<typeof payloadSchema>;
@@ -168,7 +178,8 @@ async function matchPerson(fc: FieldCrypto, idx: Index, p: Person): Promise<Pers
   return { ref: p.ref, status: 'ambiguous', customer_id: null, customer_name: null, by: null, candidates };
 }
 
-function statusOf(p: Pol, today: string): 'active' | 'terminated' | 'matured' {
+function statusOf(p: Pol, today: string): 'active' | 'terminated' | 'matured' | 'lapsed' {
+  if (p.status_text && /停效/.test(p.status_text)) return 'lapsed';
   if (p.status_text && /失效|終止|註銷|解約|退保|取消|停效/.test(p.status_text)) return 'terminated';
   if (p.expiry_date && p.expiry_date < today) return 'matured';
   return 'active';
@@ -291,7 +302,10 @@ policyImport.post('/pdf/commit', async (c) => {
   const idx = await loadIndex(db, agentId);
   const skip = new Set(input.skip ?? []);
   const policies = payload.policies.filter((p) => !skip.has(p.ref));
-  const neededRefs = new Set(policies.flatMap((p) => [p.policyholder_ref, p.insured_ref]));
+  const neededRefs = new Set([
+    ...policies.flatMap((p) => [p.policyholder_ref, p.insured_ref, ...p.coverages.map((cv) => cv.insured_ref).filter((r): r is string => !!r)]),
+    ...(payload.relations ?? []).flatMap((r) => [r.from_ref, r.to_ref]),
+  ]);
   const counts = { customers_created: 0, customers_updated: 0, policies_created: 0, policies_updated: 0, renewal_cases: 0, relations: 0, skipped: payload.policies.length - policies.length };
 
   // 1) 人員 → 客戶
@@ -375,11 +389,36 @@ policyImport.post('/pdf/commit', async (c) => {
   }
 
   // 2) 要保人與被保險人不同 → 建立關係（關係種類之後在客戶頁補）
-  const existingRel = new Set(
-    (await all<{ customer_id: string; related_customer_id: string }>(db, `SELECT customer_id, related_customer_id FROM customer_relation WHERE agent_id = ?`, agentId)).map(
-      (r) => `${r.customer_id}|${r.related_customer_id}`,
-    ),
+  const relRows = await all<{ id: string; customer_id: string; related_customer_id: string; relation: string | null }>(
+    db,
+    `SELECT id, customer_id, related_customer_id, relation FROM customer_relation WHERE agent_id = ?`,
+    agentId,
   );
+  const existingRel = new Set(relRows.map((r) => `${r.customer_id}|${r.related_customer_id}`));
+  // 2a) 報表上的客戶與親屬（insure80）：可帶關係種類
+  for (const r of payload.relations ?? []) {
+    const a = peopleMap[r.from_ref];
+    const b = peopleMap[r.to_ref];
+    if (!a || !b || a === b) continue;
+    const label = r.relation || null;
+    const cur = relRows.find((x) => x.customer_id === a && x.related_customer_id === b) ?? relRows.find((x) => x.customer_id === b && x.related_customer_id === a);
+    if (cur) {
+      // 已存在：只在原本沒填關係、而且方向相同時補上
+      if (label && !cur.relation && cur.customer_id === a) {
+        await run(db, `UPDATE customer_relation SET relation = ? WHERE id = ?`, label, cur.id);
+        items.push({ entity: 'relation', entity_id: cur.id, action: 'update', before: { relation: null } });
+        cur.relation = label;
+      }
+      continue;
+    }
+    const id = uuidv7();
+    await insertStmt(db, 'customer_relation', { id, agent_id: agentId, customer_id: a, related_customer_id: b, relation: label, created_at: ts }).run();
+    relRows.push({ id, customer_id: a, related_customer_id: b, relation: label });
+    existingRel.add(`${a}|${b}`);
+    items.push({ entity: 'relation', entity_id: id, action: 'create' });
+    counts.relations++;
+  }
+  // 2b) 要保人與被保險人不同
   for (const p of policies) {
     const a = peopleMap[p.policyholder_ref];
     const b = peopleMap[p.insured_ref];
@@ -405,13 +444,19 @@ policyImport.post('/pdf/commit', async (c) => {
       data_source: payload.source,
       last_imported_at: ts,
       insured_id_bidx: insuredIdBidx ?? undefined,
+      payer_name: p.payer_name ?? undefined,
     };
+    const covCtx = { peopleMap, source: payload.source };
     if (hit) {
       used.add(hit.id);
       const cur = await first<Record<string, unknown>>(db, `SELECT * FROM policy WHERE id = ?`, hit.id);
       const oldCov = await all<Record<string, unknown>>(db, `SELECT * FROM policy_coverage WHERE policy_id = ?`, hit.id);
       const patch: Record<string, unknown> = { premium: p.premium ?? undefined, status, last_imported_at: ts, updated_at: ts };
       if (p.payment_method) patch.payment_method = p.payment_method;
+      if (p.payment_frequency) patch.payment_frequency = p.payment_frequency;
+      if (p.premium_end_date) patch.premium_end_date = p.premium_end_date;
+      if (p.payer_name) patch.payer_name = p.payer_name;
+      if (p.beneficiaries?.length) patch.beneficiaries_enc = await fc.encryptJson(p.beneficiaries);
       if (!cur!.policy_no_bidx && p.policy_no) {
         patch.policy_no_enc = await fc.encrypt(p.policy_no);
         patch.policy_no_bidx = await fc.blindIndex('policy_no', p.policy_no);
@@ -430,9 +475,12 @@ policyImport.post('/pdf/commit', async (c) => {
       const replaceCov = p.coverages.length > 0;
       if (replaceCov) before.__coverages = oldCov;
       const stmts = [updateStmt(db, 'policy', hit.id, patch, 'AND agent_id = ?', [agentId])!];
-      if (replaceCov) {
+      if (replaceCov && LIFE_SOURCES.has(payload.source)) {
+        // 壽險：依代號＋被保險人更新；報表上不見的附約標為已終止（保留紀錄）
+        stmts.push(...lifeCoverageStmts(db, hit.id, p, oldCov, covCtx));
+      } else if (replaceCov) {
         stmts.push(db.prepare(`DELETE FROM policy_coverage WHERE policy_id = ?`).bind(hit.id));
-        stmts.push(...coverageStmts(db, hit.id, p));
+        stmts.push(...coverageStmts(db, hit.id, p, covCtx));
       }
       await db.batch(stmts);
       items.push({ entity: 'policy', entity_id: hit.id, action: 'update', before });
@@ -457,6 +505,9 @@ policyImport.post('/pdf/commit', async (c) => {
         effective_date: p.effective_date ?? null,
         expiry_date: p.expiry_date ?? null,
         premium: p.premium ?? null,
+        premium_end_date: p.premium_end_date ?? null,
+        payment_frequency: p.payment_frequency ?? null,
+        beneficiaries: p.beneficiaries?.length ? p.beneficiaries.map((b) => ({ name: b.name, relation: b.relation ?? undefined })) : undefined,
         payment_method: p.payment_method ?? null,
         status,
         vehicle: p.plate ? { plate: p.plate } : undefined,
@@ -467,7 +518,7 @@ policyImport.post('/pdf/commit', async (c) => {
       now,
       'import',
     );
-    const stmts = [updateStmt(db, 'policy', res.id, extra)!, ...coverageStmts(db, res.id, p)];
+    const stmts = [updateStmt(db, 'policy', res.id, extra)!, ...coverageStmts(db, res.id, p, covCtx)];
     await db.batch(stmts);
     idx.policies.push({
       id: res.id,
@@ -505,21 +556,50 @@ policyImport.post('/pdf/commit', async (c) => {
   return c.json({ batch_id: batchId, counts, people_map: peopleMap });
 });
 
-function coverageStmts(db: D1Database, policyId: string, p: Pol): D1PreparedStatement[] {
-  return p.coverages.map((cv) =>
-    insertStmt(db, 'policy_coverage', {
-      id: uuidv7(),
-      policy_id: policyId,
-      category: cv.category,
-      item_name: cv.item_name,
-      sum_insured: cv.sum_insured ?? null,
-      unit: cv.unit ?? null,
-      is_rider: cv.is_rider ? 1 : 0,
-      code: cv.code ?? null,
-      deductible: cv.deductible ?? null,
-      premium: cv.premium ?? null,
-    }),
-  );
+const LIFE_SOURCES = new Set<Payload['source']>(['insure80', 'fubon_life']);
+type Cov = Pol['coverages'][number];
+interface CovCtx {
+  peopleMap: Record<string, string>;
+  source: Payload['source'];
+}
+
+function coverageCols(cv: Cov, ctx: CovCtx) {
+  return {
+    category: cv.category,
+    item_name: cv.item_name,
+    sum_insured: cv.sum_insured ?? null,
+    unit: cv.unit ?? null,
+    is_rider: cv.is_rider ? 1 : 0,
+    code: cv.code ?? null,
+    deductible: cv.deductible ?? null,
+    premium: cv.premium ?? null,
+    insured_customer_id: cv.insured_ref ? (ctx.peopleMap[cv.insured_ref] ?? null) : null,
+    effective_date: cv.effective_date ?? null,
+    payment_term: cv.payment_term ?? null,
+    premium_type: cv.premium_type ?? null,
+    status: 'active',
+  };
+}
+
+function coverageStmts(db: D1Database, policyId: string, p: Pol, ctx: CovCtx): D1PreparedStatement[] {
+  return p.coverages.map((cv) => insertStmt(db, 'policy_coverage', { id: uuidv7(), policy_id: policyId, ...coverageCols(cv, ctx) }));
+}
+
+function lifeCoverageStmts(db: D1Database, policyId: string, p: Pol, old: Record<string, unknown>[], ctx: CovCtx): D1PreparedStatement[] {
+  const stmts: D1PreparedStatement[] = [];
+  const left = [...old];
+  for (const cv of p.coverages) {
+    const cols = coverageCols(cv, ctx);
+    const i = left.findIndex(
+      (o) => (cv.code ? o.code === cv.code : o.item_name === cv.item_name) && (!o.insured_customer_id || !cols.insured_customer_id || o.insured_customer_id === cols.insured_customer_id),
+    );
+    if (i >= 0) {
+      stmts.push(updateStmt(db, 'policy_coverage', left[i].id as string, cols)!);
+      left.splice(i, 1);
+    } else stmts.push(insertStmt(db, 'policy_coverage', { id: uuidv7(), policy_id: policyId, ...cols }));
+  }
+  for (const o of left) if (o.status !== 'terminated') stmts.push(db.prepare(`UPDATE policy_coverage SET status = 'terminated' WHERE id = ?`).bind(o.id));
+  return stmts;
 }
 
 // ---------- 批次與復原 ----------
@@ -559,10 +639,10 @@ policyImport.post('/batches/:id/undo', async (c) => {
         const before = parseJson<Record<string, unknown>>(it.before_json, {});
         const cov = before.__coverages as Record<string, unknown>[] | undefined;
         delete before.__coverages;
-        const table = entity === 'customer' ? 'customer' : 'policy';
+        const table = entity === 'customer' ? 'customer' : entity === 'relation' ? 'customer_relation' : 'policy';
         if (Object.keys(before).length) {
           if (before.updated_at === null) before.updated_at = ts;
-          await updateStmt(db, table, it.entity_id, before, 'AND agent_id = ?', [agentId])?.run();
+          await updateStmt(db, table, it.entity_id, before, table === 'customer_relation' ? '' : 'AND agent_id = ?', table === 'customer_relation' ? [] : [agentId])?.run();
         }
         if (cov && table === 'policy') {
           await db.batch([db.prepare(`DELETE FROM policy_coverage WHERE policy_id = ?`).bind(it.entity_id), ...cov.map((r) => insertStmt(db, 'policy_coverage', r))]);

@@ -34,7 +34,7 @@ export function ImportPage() {
       <h1>📥 匯入中心</h1>
       <div className="tabs">
         <span className={`tab ${mode === 'pdf' ? 'active' : ''}`} onClick={() => setMode('pdf')} style={{ cursor: 'pointer' }}>
-          保單 PDF（富邦產險）
+          保單 PDF（富邦產險／insure80）
         </span>
         <span className={`tab ${mode === 'csv' ? 'active' : ''}`} onClick={() => setMode('csv')} style={{ cursor: 'pointer' }}>
           到期名單 CSV

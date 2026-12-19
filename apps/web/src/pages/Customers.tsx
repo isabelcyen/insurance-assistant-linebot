@@ -166,6 +166,28 @@ export function CustomersPage() {
 
 const LOB: Record<string, string> = { life: '壽險', health: '健康險', accident: '意外險', property: '產險', auto: '車險', travel: '旅平險', other: '其他' };
 
+interface PolicyBrief {
+  id: string;
+  line_of_business: string;
+  product_type: string | null;
+  product_name: string | null;
+  insurer: string | null;
+  expiry_date: string | null;
+  premium_end_date: string | null;
+  premium: number | null;
+  payment_frequency: string | null;
+  status: string;
+  role: 'holder' | 'insured';
+}
+interface RelationBrief {
+  id: string;
+  customer_id: string;
+  name: string;
+  relation: string | null;
+  direction: 'to' | 'from';
+}
+const POLICY_STATUS: Record<string, string> = { lapsed: '停效', terminated: '已終止', matured: '已到期', surrendered: '已解約' };
+
 export function CustomerDetailPage() {
   const { id } = useParams();
   const meta = useMeta();
@@ -174,7 +196,7 @@ export function CustomerDetailPage() {
   const [err, setErr] = useState<unknown>(null);
   const { data, error, reload } = useData(
     () =>
-      api.get<Customer & { policies: { id: string; line_of_business: string; product_type: string | null; insurer: string | null; expiry_date: string | null; premium: number | null; status: string }[]; cases: { id: string; case_type: CaseType; status: string; title: string; is_closed: number }[] }>(
+      api.get<Customer & { policies: PolicyBrief[]; relations: RelationBrief[]; cases: { id: string; case_type: CaseType; status: string; title: string; is_closed: number }[] }>(
         `/customers/${id}${reveal ? `?reveal=${reveal}` : ''}`,
       ),
     [id, reveal],
@@ -274,12 +296,31 @@ export function CustomerDetailPage() {
         <div className="muted">尚無保障明細</div>
       )}
 
+      {data.relations.length > 0 && (
+        <>
+          <div className="section">親屬與關係人 {data.relations.length}</div>
+          <div className="card">
+            <div className="body">
+              {data.relations.map((x) => (
+                <div key={x.id}>
+                  <Link to={`/customers/${x.customer_id}`}>{x.name}</Link>
+                  {x.relation ? (x.direction === 'to' ? `（${x.relation}）` : `（本人是其${x.relation}）`) : ''}
+                </div>
+              ))}
+            </div>
+          </div>
+        </>
+      )}
+
       <div className="section">保單 {data.policies.length}</div>
       {data.policies.map((p) => (
         <div className="card" key={p.id}>
           <div className="body">
-            {LOB[p.line_of_business]} {p.product_type ?? ''}｜{p.insurer ?? ''}｜到期 {fmtDate(p.expiry_date)}｜{money(p.premium)}
-            {p.status !== 'active' && <span className="chip">{p.status}</span>}
+            {LOB[p.line_of_business]} {p.product_name || p.product_type || ''}｜{p.insurer ?? ''}｜
+            {p.expiry_date ? `到期 ${fmtDate(p.expiry_date)}` : p.premium_end_date ? `繳至 ${fmtDate(p.premium_end_date)}` : ''}｜
+            {p.premium === 0 && p.payment_frequency ? '已繳清' : money(p.premium)}
+            {p.role === 'insured' && <span className="chip">被保險人</span>}
+            {p.status !== 'active' && <span className="chip">{POLICY_STATUS[p.status] ?? p.status}</span>}
           </div>
         </div>
       ))}

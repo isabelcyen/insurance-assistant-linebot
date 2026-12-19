@@ -2,6 +2,7 @@ import { useEffect, useMemo, useState } from 'react';
 import { api } from '../lib/api';
 import { ErrorBox } from '../components';
 import { buildFubonPcPayload, detectFubonPc } from '../lib/import/fubonPc';
+import { buildInsure80Payload, detectInsure80 } from '../lib/import/insure80';
 import { extractTextItems, loadPdfJs } from '../lib/import/pdfText';
 import type { DocKind, ImportPayload, TextItem } from '../lib/import/types';
 
@@ -17,7 +18,7 @@ interface PolicyPlan {
   ref: string;
   action: 'create' | 'update';
   policy_id: string | null;
-  status: 'active' | 'terminated' | 'matured';
+  status: 'active' | 'terminated' | 'matured' | 'lapsed';
   renewal: boolean;
   warnings: string[];
 }
@@ -38,9 +39,20 @@ interface Batch {
 const KIND_LABEL: Record<DocKind, string> = {
   fubon_pc_overview: '富邦產險・總覽',
   fubon_pc_detail: '富邦產險・明細',
+  insure80_people: 'insure80・保單人員',
+  insure80_policies: 'insure80・主附約內容',
+  insure80_index: 'insure80・查詢目錄（內容已含在主附約內容，略過）',
   unknown: '無法辨識',
 };
-const STATUS_LABEL = { active: '有效', terminated: '已終止', matured: '已到期' };
+const STATUS_LABEL = { active: '有效', terminated: '已終止', matured: '已到期', lapsed: '停效' };
+/** 「to 是 from 的 ___」 */
+const RELATIONS = ['配偶', '父親', '母親', '兒子', '女兒', '兄弟', '姊妹', '祖父母', '孫子女', '其他親屬'];
+const FREQ_LABEL: Record<string, string> = { annual: '年繳', semiannual: '半年繳', quarterly: '季繳', monthly: '月繳', single: '躉繳' };
+
+function detectKind(items: TextItem[]): DocKind {
+  const k = detectFubonPc(items);
+  return k !== 'unknown' ? k : detectInsure80(items);
+}
 const BY_LABEL: Record<string, string> = { national_id: '身分證號相同', name_birthday: '姓名＋生日相同', name_mobile: '姓名＋手機相同' };
 const CHUNK = 15;
 
@@ -95,7 +107,7 @@ export function PdfImport() {
       const info: { name: string; kind: DocKind; note?: string }[] = [];
       for (const f of list) {
         const items = await extractTextItems(pdfjs, new Uint8Array(await f.arrayBuffer()));
-        const kind = detectFubonPc(items);
+        const kind = detectKind(items);
         info.push({ name: f.name, kind, note: kind === 'unknown' ? (items.length < 20 ? '看起來是掃描檔或圖片，目前無法讀取' : '不是支援的報表格式') : undefined });
         if (kind !== 'unknown') docs.push({ name: f.name, kind, items });
       }
@@ -104,7 +116,9 @@ export function PdfImport() {
         setPayload(null);
         return;
       }
-      const p = buildFubonPcPayload(docs);
+      const i80 = docs.filter((d) => d.kind.startsWith('insure80'));
+      if (i80.length && i80.length !== docs.length) throw new Error('富邦產險與 insure80 的 PDF 請分兩次匯入');
+      const p = i80.length ? buildInsure80Payload(docs) : buildFubonPcPayload(docs);
       setPayload(p);
       setPreview(await api.post<Preview>('/imports/pdf/preview', p));
     });
@@ -114,6 +128,7 @@ export function PdfImport() {
   const ambiguous = (preview?.people ?? []).filter((p) => p.status === 'ambiguous');
   const undecided = ambiguous.filter((p) => !decisions[p.ref]);
   const toImport = (payload?.policies ?? []).filter((p) => !skip.has(p.ref));
+  const isLife = payload?.source === 'insure80' || payload?.source === 'fubon_life';
 
   const commit = () =>
     run(async () => {
@@ -124,7 +139,10 @@ export function PdfImport() {
       setProgress({ done: 0, total: toImport.length });
       for (let i = 0; i < toImport.length; i += CHUNK) {
         const part = toImport.slice(i, i + CHUNK);
-        const refs = new Set(part.flatMap((p) => [p.policyholder_ref, p.insured_ref]));
+        const refs = new Set([
+          ...part.flatMap((p) => [p.policyholder_ref, p.insured_ref, ...p.coverages.map((c) => c.insured_ref ?? '')]),
+          ...(payload.relations ?? []).flatMap((r) => [r.from_ref, r.to_ref]),
+        ]);
         const r: { batch_id: string; counts: Record<string, number>; people_map: Record<string, string> } = await api.post('/imports/pdf/commit', {
           batch_id: batchId,
           payload: { ...payload, policies: part, people: payload.people.filter((x) => refs.has(x.ref)) },
@@ -158,6 +176,9 @@ export function PdfImport() {
         <div className="body">
           <p>
             選擇從<b>富邦產險菁英網</b>列印的 PDF：「產險保單總覽查詢」（各險種都可以）與「產險保單查詢」明細，可一次全選、混在一起。系統會自動判斷種類，並把明細併回總覽。
+          </p>
+          <p>
+            或選擇從 <b>insure80</b> 列印的 PDF：每位客戶的「保單人員」與「主附約內容」，多位客戶可以一次全選，系統會依姓名自動配對。
           </p>
           <p className="muted">PDF 只在這台裝置的瀏覽器內讀取，不會上傳、不會保存；伺服器只收到整理好的欄位。信用卡號、代繳帳號、經辦代號等不會匯入。</p>
           <input type="file" accept="application/pdf,.pdf" multiple disabled={busy} onChange={(e) => {
@@ -195,8 +216,37 @@ export function PdfImport() {
               <br />
               📄 保單：新增 {preview.counts.policies_create}、更新 {preview.counts.policies_update}
               {skip.size ? `、不匯入 ${skip.size}` : ''}
-              <br />⏰ 將自動建立續保案件與提醒（到期前 30／15／10／5／3 天）：{preview.counts.renewals} 件
+              <br />
+              {isLife
+                ? '⏰ 有繳費中的保單，會在每日待辦提醒續期保費（週年日前 30／14／7 天）與繳費期滿（前 30 天），天數可在「設定」調整'
+                : `⏰ 將自動建立續保案件與提醒（到期前 30／15／10／5／3 天）：${preview.counts.renewals} 件`}
             </p>
+
+            {(payload.relations ?? []).length > 0 && (
+              <div className="banner">
+                <b>親屬關係（可先不選，之後在客戶頁補）：</b>
+                {(payload.relations ?? []).map((r, i) => (
+                  <div key={i} className="row" style={{ margin: '6px 0' }}>
+                    {people.get(r.to_ref)?.name} 是 {people.get(r.from_ref)?.name} 的
+                    <select
+                      style={{ width: 'auto' }}
+                      value={r.relation ?? ''}
+                      onChange={(e) => {
+                        const relations = (payload.relations ?? []).map((x, j) => (j === i ? { ...x, relation: e.target.value || null } : x));
+                        setPayload({ ...payload, relations });
+                      }}
+                    >
+                      <option value="">（未選）</option>
+                      {RELATIONS.map((x) => (
+                        <option key={x} value={x}>
+                          {x}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                ))}
+              </div>
+            )}
 
             {ambiguous.length > 0 && (
               <div className="banner warn">
@@ -229,8 +279,8 @@ export function PdfImport() {
                     <th>險種</th>
                     <th>被保險人</th>
                     <th>要保人</th>
-                    <th>車牌／保單號碼</th>
-                    <th>保期</th>
+                    <th>{isLife ? '保險公司／保單號碼' : '車牌／保單號碼'}</th>
+                    <th>{isLife ? '生效日／繳費期滿' : '保期'}</th>
                     <th>保費</th>
                     <th>處理</th>
                     <th>提醒事項</th>
@@ -258,7 +308,7 @@ export function PdfImport() {
                             }}
                           />
                         </td>
-                        <td style={{ whiteSpace: 'nowrap' }}>{p.product_type}</td>
+                        <td style={{ whiteSpace: isLife ? undefined : 'nowrap' }}>{isLife ? p.product_name : p.product_type}</td>
                         <td>
                           {ins?.name}
                           {ins?.kind === 'company' ? '（法人）' : ''}
@@ -268,13 +318,26 @@ export function PdfImport() {
                         </td>
                         <td>{hol && hol.ref !== ins?.ref ? hol.name : '同被保險人'}</td>
                         <td>
-                          {p.plate ?? ''}
+                          {isLife ? p.insurer : (p.plate ?? '')}
                           {p.policy_no ? <div className="muted">{p.policy_no}</div> : null}
                         </td>
                         <td style={{ whiteSpace: 'nowrap' }}>
-                          {rocShort(p.effective_date)}～{rocShort(p.expiry_date)}
+                          {isLife ? (
+                            <>
+                              {rocShort(p.effective_date)}
+                              <div className="muted">{p.premium_end_date ? `繳至 ${rocShort(p.premium_end_date)}` : ''}</div>
+                            </>
+                          ) : (
+                            <>
+                              {rocShort(p.effective_date)}～{rocShort(p.expiry_date)}
+                            </>
+                          )}
                         </td>
-                        <td style={{ textAlign: 'right' }}>{p.premium?.toLocaleString() ?? ''}</td>
+                        <td style={{ textAlign: 'right' }}>
+                          {p.premium?.toLocaleString() ?? ''}
+                          {isLife && p.premium === 0 ? <div className="muted">已繳清</div> : null}
+                          {isLife && p.premium && p.payment_frequency ? <div className="muted">{FREQ_LABEL[p.payment_frequency]}</div> : null}
+                        </td>
                         <td>
                           {plan?.action === 'update' ? '更新' : '新增'}
                           {plan?.renewal ? ' ⏰' : ''}
@@ -305,7 +368,7 @@ export function PdfImport() {
       {result && (
         <div className="banner ok">
           ✅ 匯入完成：新增客戶 {result.counts.customers_created ?? 0}、補充既有客戶資料 {result.counts.customers_updated ?? 0}；新增保單 {result.counts.policies_created ?? 0}、更新保單{' '}
-          {result.counts.policies_updated ?? 0}；建立續保案件 {result.counts.renewal_cases ?? 0} 件。
+          {result.counts.policies_updated ?? 0}；建立續保案件 {result.counts.renewal_cases ?? 0} 件；親屬關係 {result.counts.relations ?? 0} 筆。
           <div className="row" style={{ marginTop: 6 }}>
             <button className="btn sm" disabled={busy} onClick={() => undo(result.batch_id)}>
               ↩️ 復原這次匯入
