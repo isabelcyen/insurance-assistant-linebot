@@ -33,6 +33,8 @@ interface Settings {
   appointmentLeadMinutes: number;
   privacyMode: boolean;
   birthdayOffsets: number[];
+  premiumDueOffsets: number[];
+  premiumEndOffsets: number[];
 }
 interface Template {
   id: string;
@@ -74,6 +76,12 @@ export function SettingsPage() {
             </Field>
             <Field label="生日提醒">
               <OffsetChips value={data.birthdayOffsets} options={[7, 3, 1, 0]} onChange={(v) => patch({ birthdayOffsets: v })} />
+            </Field>
+            <Field label="續期保費提醒（保單週年日前）">
+              <OffsetChips value={data.premiumDueOffsets ?? []} options={[30, 14, 7, 3, 0]} onChange={(v) => patch({ premiumDueOffsets: v })} />
+            </Field>
+            <Field label="繳費期滿提醒">
+              <OffsetChips value={data.premiumEndOffsets ?? []} options={[60, 30, 7]} onChange={(v) => patch({ premiumEndOffsets: v })} />
             </Field>
           </div>
         </div>

@@ -155,6 +155,8 @@ const settingsInput = z.object({
   appointmentLeadMinutes: z.number().int().min(0).max(1440).optional(),
   privacyMode: z.boolean().optional(),
   birthdayOffsets: z.array(z.number().int().min(0).max(30)).max(5).optional(),
+  premiumDueOffsets: z.array(z.number().int().min(0).max(60)).max(5).optional(),
+  premiumEndOffsets: z.array(z.number().int().min(0).max(90)).max(5).optional(),
 });
 
 misc.get('/settings', async (c) => {

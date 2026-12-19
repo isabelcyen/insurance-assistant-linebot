@@ -167,9 +167,21 @@ customers.get('/:id', async (c) => {
     if (!c.get('mfa')) throw new ApiError(403, 'MFA_REQUIRED', '檢視完整個資需先通過二階段驗證');
     await audit(db, { agentId, actor: `agent:${agentId}`, action: 'read_sensitive', entity: 'customer', entityId: r.id, detail: [...reveal], ip: c.req.header('cf-connecting-ip'), now });
   }
-  const policies = await all<{ id: string; line_of_business: string; product_type: string | null; insurer: string | null; expiry_date: string | null; premium: number | null; status: string }>(
+  // 要保人或被保險人是這位客戶的保單
+  const policies = await all<{ id: string; line_of_business: string; product_type: string | null; product_name: string | null; insurer: string | null; expiry_date: string | null; premium_end_date: string | null; premium: number | null; payment_frequency: string | null; status: string; role: string }>(
     db,
-    `SELECT id, line_of_business, product_type, insurer, expiry_date, premium, status FROM policy WHERE customer_id = ? AND deleted_at IS NULL ORDER BY expiry_date`,
+    `SELECT id, line_of_business, product_type, product_name, insurer, expiry_date, premium_end_date, premium, payment_frequency, status,
+            CASE WHEN customer_id = ?1 THEN 'holder' ELSE 'insured' END AS role
+       FROM policy WHERE (customer_id = ?1 OR insured_customer_id = ?1) AND deleted_at IS NULL ORDER BY status, expiry_date, effective_date`,
+    r.id,
+  );
+  // 親屬與關係人（雙向）
+  const relations = await all<{ id: string; customer_id: string; name: string; relation: string | null; direction: string }>(
+    db,
+    `SELECT cr.id, cu.id AS customer_id, cu.name, cr.relation, CASE WHEN cr.customer_id = ?1 THEN 'to' ELSE 'from' END AS direction
+       FROM customer_relation cr
+       JOIN customer cu ON cu.id = CASE WHEN cr.customer_id = ?1 THEN cr.related_customer_id ELSE cr.customer_id END
+      WHERE (cr.customer_id = ?1 OR cr.related_customer_id = ?1) AND cu.deleted_at IS NULL`,
     r.id,
   );
   const cases = await all<{ id: string; case_type: string; status: string; title: string; is_closed: number; last_activity_at: string }>(
@@ -177,7 +189,7 @@ customers.get('/:id', async (c) => {
     `SELECT id, case_type, status, title, is_closed, last_activity_at FROM cases WHERE customer_id = ? ORDER BY is_closed, last_activity_at DESC`,
     r.id,
   );
-  return c.json({ ...(await serializeCustomer(fc, r, taipeiToday(now), reveal)), policies, cases });
+  return c.json({ ...(await serializeCustomer(fc, r, taipeiToday(now), reveal)), policies, cases, relations });
 });
 
 customers.patch('/:id', async (c) => {
@@ -204,9 +216,9 @@ customers.get('/:id/coverage-summary', async (c) => {
     db,
     `SELECT pc.category, pc.unit, SUM(pc.sum_insured) AS total
        FROM policy_coverage pc JOIN policy p ON p.id = pc.policy_id
-      WHERE (p.customer_id = ? OR p.insured_customer_id = ?) AND p.status = 'active' AND p.deleted_at IS NULL
+      WHERE COALESCE(pc.insured_customer_id, p.insured_customer_id, p.customer_id) = ?
+        AND p.status = 'active' AND p.deleted_at IS NULL AND pc.status = 'active'
       GROUP BY pc.category, pc.unit`,
-    r.id,
     r.id,
   );
   return c.json({ items: rows });

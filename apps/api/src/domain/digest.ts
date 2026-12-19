@@ -219,6 +219,9 @@ export async function computeDigest(opts: {
     }
   }
 
+  // 7) 續期保費（壽險等分期繳費）與繳費期滿
+  await addPremiumCards(db, agentId, date, settings, cards, decMobile);
+
   const list = [...cards.values()].sort(
     (a, b) => a.priority - b.priority || CATEGORY_ORDER.indexOf(a.category) - CATEGORY_ORDER.indexOf(b.category) || a.customerName.localeCompare(b.customerName, 'zh-Hant'),
   );
@@ -242,4 +245,90 @@ export function formatAnchor(date: DateStr, at: string | null): string {
   const d = displayDate(date);
   if (!at) return d;
   return `${d} ${taipeiTime(new Date(at))}`;
+}
+
+const FREQ_MONTHS: Record<string, number> = { annual: 12, semiannual: 6, quarterly: 3 };
+const FREQ_LABEL: Record<string, string> = { annual: '年繳', semiannual: '半年繳', quarterly: '季繳' };
+
+interface PremiumRow {
+  id: string;
+  customer_id: string;
+  name: string;
+  mobile_enc: string | null;
+  insurer: string | null;
+  product_name: string | null;
+  effective_date: string;
+  premium: number;
+  payment_frequency: string;
+  premium_end_date: string | null;
+  payer_name: string | null;
+}
+
+/** 保單週年日（或半年、每季繳費日）是否落在 target：日相同、月份差為繳費間隔的倍數 */
+export function isPremiumDue(effective: string, frequency: string, target: string): boolean {
+  const step = FREQ_MONTHS[frequency];
+  if (!step || effective >= target || effective.slice(8) !== target.slice(8)) return false;
+  const months = (Number(target.slice(0, 4)) - Number(effective.slice(0, 4))) * 12 + Number(target.slice(5, 7)) - Number(effective.slice(5, 7));
+  return months > 0 && months % step === 0;
+}
+
+async function addPremiumCards(
+  db: D1Database,
+  agentId: string,
+  date: DateStr,
+  settings: AgentSettings,
+  cards: Map<string, DigestCard>,
+  decMobile: (enc: string | null) => Promise<string | null>,
+) {
+  const cols = `p.id, p.customer_id, cu.name, cu.mobile_enc, p.insurer, p.product_name, p.effective_date, p.premium, p.payment_frequency, p.premium_end_date, p.payer_name`;
+  const base = `FROM policy p JOIN customer cu ON cu.id = p.customer_id
+     WHERE p.agent_id = ? AND p.deleted_at IS NULL AND cu.deleted_at IS NULL AND p.status = 'active'`;
+  const md = (d: string) => `${Number(d.slice(5, 7))}/${Number(d.slice(8))}`;
+  const when = (off: number, target: string) => (off === 0 ? '今天' : `${off} 天後（${md(target)}）`);
+  const label = (r: PremiumRow) => [r.insurer, r.product_name].filter(Boolean).join(' ');
+  const push = async (r: PremiumRow, key: string, title: string, lines: string[], priority: number) => {
+    if (cards.has(key)) return;
+    cards.set(key, {
+      key,
+      caseId: null,
+      customerId: r.customer_id,
+      customerName: r.name,
+      mobile: await decMobile(r.mobile_enc),
+      category: 'care',
+      tags: [],
+      title,
+      status: null,
+      lines,
+      documents: [],
+      stale: false,
+      priority,
+    });
+  };
+
+  for (const off of settings.premiumDueOffsets ?? []) {
+    const target = addDays(date, off);
+    const rows = await all<PremiumRow>(
+      db,
+      `SELECT ${cols} ${base} AND p.premium > 0 AND p.payment_frequency IN ('annual','semiannual','quarterly')
+         AND p.effective_date IS NOT NULL AND substr(p.effective_date, 9, 2) = ?
+         AND (p.premium_end_date IS NULL OR p.premium_end_date > ?)`,
+      agentId,
+      target.slice(8),
+      target,
+    );
+    for (const r of rows) {
+      if (!isPremiumDue(r.effective_date, r.payment_frequency, target)) continue;
+      const lines = [label(r), `續期保費 NT$${r.premium.toLocaleString('en-US')}（${FREQ_LABEL[r.payment_frequency]}），${when(off, target)}應繳`];
+      if (r.payer_name && r.payer_name !== r.name) lines.push(`繳費人：${r.payer_name}`);
+      await push(r, `policy:${r.id}:due`, '💰 續期保費提醒', lines, off <= 7 ? 30 : 45);
+    }
+  }
+
+  for (const off of settings.premiumEndOffsets ?? []) {
+    const target = addDays(date, off);
+    const rows = await all<PremiumRow>(db, `SELECT ${cols} ${base} AND p.premium_end_date = ?`, agentId, target);
+    for (const r of rows) {
+      await push(r, `policy:${r.id}:end`, '🎉 繳費期滿', [label(r), `${when(off, target)}繳費期滿，可關心後續保障規劃`], 45);
+    }
+  }
 }
