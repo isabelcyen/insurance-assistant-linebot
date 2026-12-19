@@ -1,6 +1,7 @@
 import { useState } from 'react';
 import { api, getToken } from '../lib/api';
 import { ErrorBox } from '../components';
+import { PdfImport } from './ImportPdf';
 
 interface Upload {
   id: string;
@@ -27,6 +28,24 @@ async function readCsv(file: File): Promise<string> {
 }
 
 export function ImportPage() {
+  const [mode, setMode] = useState<'pdf' | 'csv'>('pdf');
+  return (
+    <>
+      <h1>📥 匯入中心</h1>
+      <div className="tabs">
+        <span className={`tab ${mode === 'pdf' ? 'active' : ''}`} onClick={() => setMode('pdf')} style={{ cursor: 'pointer' }}>
+          保單 PDF（富邦產險）
+        </span>
+        <span className={`tab ${mode === 'csv' ? 'active' : ''}`} onClick={() => setMode('csv')} style={{ cursor: 'pointer' }}>
+          到期名單 CSV
+        </span>
+      </div>
+      {mode === 'pdf' ? <PdfImport /> : <CsvImport />}
+    </>
+  );
+}
+
+function CsvImport() {
   const [step, setStep] = useState<1 | 2 | 3 | 4>(1);
   const [up, setUp] = useState<Upload | null>(null);
   const [mapping, setMapping] = useState<Record<string, string | null>>({});
@@ -80,7 +99,6 @@ export function ImportPage() {
 
   return (
     <>
-      <h1>📥 匯入中心（車險／產險到期名單 CSV）</h1>
       <div className="tabs">
         {['1 上傳', '2 對應欄位', '3 預覽', '4 完成'].map((l, i) => (
           <span key={l} className={`tab ${step === i + 1 ? 'active' : ''}`}>
