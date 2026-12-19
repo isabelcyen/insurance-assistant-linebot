@@ -114,6 +114,7 @@ export function normalizeForIndex(scope: string, value: string): string {
     case 'plate':
       return v.toUpperCase().replace(/[\s\-－]/g, '');
     case 'policy_no':
+    case 'national_id':
       return v.toUpperCase().replace(/\s/g, '');
     default:
       return v;

@@ -13,6 +13,7 @@ import { policies } from './routes/policies';
 import { cases } from './routes/cases';
 import { misc } from './routes/misc';
 import { imports } from './routes/imports';
+import { policyImport } from './routes/policyImport';
 import { runScheduled } from './jobs/scheduled';
 import { handleQueue } from './jobs/queue';
 
@@ -69,6 +70,7 @@ api.use('*', async (c, next) => {
 api.route('/customers', customers);
 api.route('/policies', policies);
 api.route('/cases', cases);
+api.route('/imports', policyImport); // 須在 imports 之前（避免 /:id 吃掉 /pdf）
 api.route('/imports', imports);
 api.route('/', misc);
 app.route('/api/v1', api);

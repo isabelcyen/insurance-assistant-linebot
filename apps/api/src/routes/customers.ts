@@ -29,6 +29,7 @@ export interface CustomerRow {
   id: string;
   agent_id: string;
   name: string;
+  kind?: string;
   gender: string | null;
   birthday: string | null;
   national_id_enc: string | null;
@@ -62,7 +63,10 @@ export async function customerColumns(fc: FieldCrypto, input: Partial<CustomerIn
   if (input.phone !== undefined) cols.phone_enc = await fc.encrypt(input.phone);
   if (input.email !== undefined) cols.email_enc = await fc.encrypt(input.email || null);
   if (input.address !== undefined) cols.address_enc = await fc.encrypt(input.address);
-  if (input.national_id !== undefined) cols.national_id_enc = await fc.encrypt(input.national_id ? input.national_id.toUpperCase() : null);
+  if (input.national_id !== undefined) {
+    cols.national_id_enc = await fc.encrypt(input.national_id ? input.national_id.toUpperCase() : null);
+    cols.national_id_bidx = await fc.blindIndex('national_id', input.national_id || null);
+  }
   return cols;
 }
 
@@ -73,6 +77,7 @@ export async function serializeCustomer(fc: FieldCrypto, r: CustomerRow, today: 
   return {
     id: r.id,
     name: r.name,
+    kind: r.kind ?? 'person',
     gender: r.gender,
     birthday: r.birthday,
     age: r.birthday ? ageOn(r.birthday, today) : null,
